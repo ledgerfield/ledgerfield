@@ -29,3 +29,23 @@ jobs:
           python -m build --wheel
       - name: Verify wheel rulesets
         run: python scripts/check_wheel_rulesets.py dist/*.whl
+
+  js-crosscheck:
+    # pulse's browser light node must compute the same bytes and CIDs and
+    # accept ledgerfield's signed records (scripts/js_crosscheck.mjs).
+    runs-on: ubuntu-latest
+    env:
+      PULSE_COMMIT: 8af2f14468087b74006bda36b07712b2cbecf303
+      LIGHTNODE_SHA256: e5224a97b772ab88560777b0e2099ad6b62cac11c6df2b5047943e9b144d6747
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Fetch pulse web/lightnode.js, pinned by commit and sha256
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/lightnode.js" \
+            "https://raw.githubusercontent.com/knitweb/pulse/$PULSE_COMMIT/web/lightnode.js"
+          echo "$LIGHTNODE_SHA256  $RUNNER_TEMP/lightnode.js" | sha256sum -c -
+      - name: Cross-check golden vectors with lightnode.js
+        run: node scripts/js_crosscheck.mjs "$RUNNER_TEMP/lightnode.js"
