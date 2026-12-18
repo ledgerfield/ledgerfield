@@ -23,10 +23,10 @@ jobs:
         run: pip install -e ".[dev]"
       - name: Fetch pulse conformance vectors, pinned by commit and manifest sha256
         # Knitweb/pulse spec/vectors/v1 is immutable once released, so a later pulse commit holds the
-        # same files: moving the pin (for the squash-merge commit of Knitweb/pulse#441, say) changes
-        # PULSE_COMMIT only. tests/p2p/test_pulse_conformance.py checks each file it uses against the manifest.
+        # same files: moving the pin changes PULSE_COMMIT only. Pinned to the squash-merge commit of
+        # Knitweb/pulse#441. tests/p2p/test_pulse_conformance.py checks each file it uses against the manifest.
         env:
-          PULSE_COMMIT: 4b5f712ec8761a4294f552cdb27d461f20219a31
+          PULSE_COMMIT: 70b431c61236f133a2508390312b2d9a9605b440
           PULSE_VECTORS_MANIFEST_SHA256: b291a4ecfd3a547d6c793800a08ad3cecbdeb9e28aa7fed4c18b066e9ad17396
         run: |
           dir="$RUNNER_TEMP/pulse-vectors"
