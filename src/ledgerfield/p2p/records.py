@@ -134,17 +134,11 @@ def record_body(record: dict) -> dict:
 
 
 def ruleset_subject(ruleset: dict) -> str:
-    """``"{jurisdiction}/{year}"`` taken verbatim from the body.
+    """``"{CC}/{year}"``, the same key RulesetRegistry files the ruleset under."""
+    from .node import ruleset_key
 
-    Older bundled rulesets spell the year as ``fiscal_year`` or
-    ``effective_year`` and some name the country instead of its ISO code;
-    the subject follows the body as it is.
-    """
-    year = next((ruleset[k] for k in ("year", "fiscal_year", "effective_year") if ruleset.get(k) is not None), None)
-    jurisdiction = ruleset["jurisdiction"]
-    if not isinstance(jurisdiction, str) or not jurisdiction or year is None:
-        raise ValueError("ruleset needs a jurisdiction and a year")
-    return f"{jurisdiction}/{int(year)}"
+    jurisdiction, year = ruleset_key(ruleset)
+    return f"{jurisdiction}/{year}"
 
 
 def package_subject(package: dict) -> str:

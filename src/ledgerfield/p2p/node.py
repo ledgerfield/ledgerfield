@@ -10,10 +10,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from typing import Any
 
-__all__ = ["RulesetRegistry", "LedgerNode"]
+__all__ = ["RulesetRegistry", "LedgerNode", "ruleset_key"]
+
+_ISO = re.compile(r"[A-Z]{2}")
+_RULESET_ID = re.compile(r"([A-Z]{2})_(\d{4})")
+_YEAR_FIELDS = ("year", "fiscal_year", "effective_year")
 
 
 def _canonical_json(obj: Any) -> bytes:
@@ -26,6 +31,48 @@ def _compute_cid(ruleset: dict) -> str:
     return hashlib.sha256(_canonical_json(ruleset)).hexdigest()
 
 
+def ruleset_key(ruleset: Any) -> tuple[str, int]:
+    """``(ISO code, year)`` of a ruleset, read from its content only.
+
+    Bundled rulesets come in three shapes: ``year`` (+ ``fiscal_year``),
+    ``fiscal_year`` only, and the older ``ruleset: "XX_2025"`` +
+    ``effective_year`` with a country name as ``jurisdiction``.
+
+    * code: ``jurisdiction`` if it is a 2-letter code, else ``iso_code``, else
+      the prefix of the ``ruleset`` id; all of these that are codes must agree.
+    * year: every present field of ``year``, ``fiscal_year``,
+      ``effective_year`` and the ``ruleset`` id suffix must agree. A year is
+      never filled in: if none is present the ruleset has no key.
+
+    Raises ValueError whose message starts with ``not-an-object``, ``no-year``,
+    ``bad-year``, ``year-conflict``, ``no-iso-code`` or ``code-conflict``.
+    """
+    if not isinstance(ruleset, dict):
+        raise ValueError("not-an-object")
+    years: dict[str, Any] = {k: ruleset[k] for k in _YEAR_FIELDS if ruleset.get(k) is not None}
+    codes: dict[str, str] = {}
+    for field in ("jurisdiction", "iso_code"):
+        value = ruleset.get(field)
+        if isinstance(value, str) and _ISO.fullmatch(value):
+            codes[field] = value
+    ruleset_id = ruleset.get("ruleset")
+    match = _RULESET_ID.fullmatch(ruleset_id) if isinstance(ruleset_id, str) else None
+    if match:
+        codes["ruleset"] = match.group(1)
+        years["ruleset"] = int(match.group(2))
+    if not years:
+        raise ValueError("no-year: none of year, fiscal_year, effective_year")
+    if any(type(v) is not int for v in years.values()):
+        raise ValueError(f"bad-year: {years}")
+    if len(set(years.values())) > 1:
+        raise ValueError(f"year-conflict: {years}")
+    if not codes:
+        raise ValueError(f"no-iso-code: jurisdiction={ruleset.get('jurisdiction')!r}")
+    if len(set(codes.values())) > 1:
+        raise ValueError(f"code-conflict: {codes}")
+    return next(iter(codes.values())), next(iter(years.values()))
+
+
 class RulesetRegistry:
     """Local cache of tax rulesets, addressable by CID."""
 
@@ -35,30 +82,40 @@ class RulesetRegistry:
         self._by_jy: dict[tuple[str, int], dict] = {}
         # {cid: ruleset_dict}
         self._by_cid: dict[str, dict] = {}
+        # {filename: reason} for every *.json file load_all() left out
+        self.skipped: dict[str, str] = {}
 
     def load_all(self) -> None:
-        """Scan rulesets_dir for *.json files and load them."""
+        """Load every ``{CC}_{YYYY}.json`` in rulesets_dir; record the rest in ``skipped``.
+
+        The directory can hold files written by peers, so a bad file is
+        skipped with its reason instead of raising.
+        """
         if not os.path.isdir(self._dir):
             return
-        for fname in os.listdir(self._dir):
+        for fname in sorted(os.listdir(self._dir)):
             if not fname.endswith(".json"):
                 continue
             fpath = os.path.join(self._dir, fname)
             try:
-                with open(fpath, "r") as f:
+                with open(fpath, "r", encoding="utf-8") as f:
                     ruleset = json.load(f)
-                jur = ruleset.get("jurisdiction")
-                year = ruleset.get("year")
-                if jur and year:
-                    cid = _compute_cid(ruleset)
-                    self._by_jy[(str(jur), int(year))] = ruleset
-                    self._by_cid[cid] = ruleset
-            except (json.JSONDecodeError, KeyError, TypeError):
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                self.skipped[fname] = f"bad-json: {exc}"
                 continue
+            try:
+                jur, year = ruleset_key(ruleset)
+            except ValueError as exc:
+                self.skipped[fname] = str(exc)
+                continue
+            if fname != f"{jur}_{year}.json":
+                self.skipped[fname] = f"filename-mismatch: content is {jur}_{year}"
+                continue
+            self.skipped.pop(fname, None)
+            self._register(ruleset)
 
     def _register(self, ruleset: dict) -> str:
-        jur = str(ruleset["jurisdiction"])
-        year = int(ruleset["year"])
+        jur, year = ruleset_key(ruleset)
         cid = _compute_cid(ruleset)
         self._by_jy[(jur, year)] = ruleset
         self._by_cid[cid] = ruleset
@@ -166,6 +223,11 @@ class LedgerNode:
             return False
 
         if not self._registry.verify_cid(ruleset, claimed_cid):
+            return False
+        try:
+            if ruleset_key(ruleset) != (jurisdiction, int(year)):
+                return False
+        except (TypeError, ValueError):
             return False
 
         # Persist to disk
