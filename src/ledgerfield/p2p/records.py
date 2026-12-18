@@ -277,7 +277,11 @@ def verify_record(record: Any, expected_cid: Optional[str] = None) -> RecordChec
         return _fail("cid-mismatch")
     if not _verify_ed25519(pubkey["key"], signable, record["sig"]):
         return _fail("bad-signature")
-    return _check_body(record)
+    try:
+        return _check_body(record)
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        # A validly signed but hostile body (e.g. year=Infinity, deep nesting).
+        return _fail("bad-body")
 
 
 def verify_chain(records: list) -> RecordCheck:

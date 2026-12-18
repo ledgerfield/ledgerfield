@@ -187,3 +187,18 @@ def test_ruleset_without_year_is_bad_body(signer):
     record["body"] = b'{"jurisdiction":"NL"}'
     record["sig"] = signer.sign(canonical.encode({k: v for k, v in record.items() if k != "sig"}))
     assert verify_record(record).reason == "bad-body"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"jurisdiction":"NL","year":Infinity}',  # int(inf) -> OverflowError
+        b"[" * 100_000 + b"]" * 100_000,  # json recursion limit
+    ],
+    ids=["infinite-year", "deep-nesting"],
+)
+def test_signed_hostile_body_is_bad_body_not_an_exception(signer, body):
+    record = sign_record(signer, RULESET, "NL/2025", {"jurisdiction": "NL", "year": 2025}, created_at=1)
+    record["body"] = body
+    record["sig"] = signer.sign(canonical.encode({k: v for k, v in record.items() if k != "sig"}))
+    assert verify_record(record).reason == "bad-body"
