@@ -43,7 +43,10 @@ def test_map_keys_sort_by_encoded_bytes_not_json_order():
     assert canonical.encode({"aa": 2, "z": 1}) == bytes.fromhex("a2617a0162616102")
 
 
-@pytest.mark.parametrize("bad", [0.5, {"rate": 0.19}, [1.0], {True: 1}, {(1,): 2}, object()])
+@pytest.mark.parametrize(
+    "bad",
+    [0.5, {"rate": 0.19}, [1.0], {True: 1}, {(1,): 2}, object(), "\ud800", ["a\udfff"], {"k": "\udc00"}, {"\ud800": 1}],
+)
 def test_rejects_what_pulse_rejects(bad):
     with pytest.raises(canonical.CanonicalError):
         canonical.encode(bad)

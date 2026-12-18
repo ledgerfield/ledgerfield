@@ -90,8 +90,15 @@ def _encode(value: Any, depth: int) -> bytes:
 
 
 def encode(value: Any) -> bytes:
-    """Canonical, deterministic CBOR bytes for ``value`` (same bytes as pulse)."""
-    return _encode(value, 0)
+    """Canonical, deterministic CBOR bytes for ``value`` (same bytes as pulse).
+
+    Raises :class:`CanonicalError`, and nothing else, for a value with no canonical encoding; a text
+    string with a lone surrogate is one (pulse#429: it raised ``UnicodeEncodeError`` there too).
+    """
+    try:
+        return _encode(value, 0)
+    except UnicodeEncodeError as exc:
+        raise CanonicalError(f"text string is not valid Unicode: {exc.reason}") from None
 
 
 def cid(value: Any) -> str:
