@@ -4,6 +4,13 @@ Privacy model:
 - Tax rulesets (public parameters) → unencrypted CID records, gossipable
 - Financial data (PII) → vault-encrypted, never auto-gossiped
 - Sharing → explicit opt-in per record via LedgerVault.share_record()
+
+Network: with a transport (``LEDGERFIELD_RELAYS``, see
+:mod:`ledgerfield.p2p.relay`) and a signer, :meth:`LedgerNode.update_ruleset`
+and :meth:`LedgerNode.publish_package` publish signed records, kept in
+``data_dir/records`` and served by :meth:`LedgerNode.pump`.
+:meth:`LedgerNode.sync_rulesets` fetches and verifies the newest rulesets of the
+pinned publisher (``LEDGERFIELD_PUBLISHER``, a did:key); call it at startup.
 """
 from __future__ import annotations
 
@@ -12,13 +19,17 @@ import json
 import os
 import re
 import time
-from typing import Any
+from typing import Any, Mapping, Optional
+
+from ledgerfield.p2p import canonical
+from ledgerfield.p2p.exchange import RecordExchange, Transport, topic_for
 
 __all__ = ["RulesetRegistry", "LedgerNode", "ruleset_key"]
 
 _ISO = re.compile(r"[A-Z]{2}")
 _RULESET_ID = re.compile(r"([A-Z]{2})_(\d{4})")
 _YEAR_FIELDS = ("year", "fiscal_year", "effective_year")
+BUNDLED_RULESETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rulesets")
 
 
 def _canonical_json(obj: Any) -> bytes:
@@ -148,7 +159,23 @@ class RulesetRegistry:
 class LedgerNode:
     """A LedgerField P2P node: manages rulesets + entities + vault."""
 
-    def __init__(self, data_dir: str, password: str) -> None:
+    def __init__(
+        self,
+        data_dir: str,
+        password: str,
+        *,
+        transport: Optional[Transport] = None,
+        signer: Any = None,
+        publisher: Optional[str] = None,
+        environ: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """``transport`` defaults to a relay from ``LEDGERFIELD_RELAYS`` (None if unset).
+
+        ``signer`` (an :class:`~ledgerfield.p2p.records.Ed25519Signer`) signs what
+        this node publishes; without it the node only fetches. ``publisher`` is the
+        did:key whose rulesets :meth:`sync_rulesets` accepts (``LEDGERFIELD_PUBLISHER``).
+        The constructor does no network I/O.
+        """
         self._data_dir = data_dir
         os.makedirs(data_dir, exist_ok=True)
 
@@ -168,6 +195,21 @@ class LedgerNode:
         self._rulesets_dir = rulesets_dir
         self._node_id: str | None = None
         self._created_at: float = self._load_or_create_timestamp()
+
+        env = os.environ if environ is None else environ
+        if transport is None:
+            from ledgerfield.p2p.relay import relay_transport_from_env
+
+            transport = relay_transport_from_env(env)
+        self.transport = transport
+        self.signer = signer
+        self.publisher = publisher or env.get("LEDGERFIELD_PUBLISHER") or None
+        self._records_dir = os.path.join(data_dir, "records")
+        # (type, subject) -> newest record this node signed: the next version's ``prev``
+        self._heads: dict[tuple[str, str], dict] = {}
+        if transport is not None:
+            os.makedirs(self._records_dir, exist_ok=True)
+            self._load_records()
 
     # ------------------------------------------------------------------
     # Timestamp persistence for stable node_id
@@ -229,15 +271,14 @@ class LedgerNode:
                 return False
         except (TypeError, ValueError):
             return False
+        self._store_ruleset(jurisdiction, int(year), ruleset)
+        return True
 
-        # Persist to disk
-        fname = f"{jurisdiction}_{year}.json"
-        fpath = os.path.join(self._rulesets_dir, fname)
+    def _store_ruleset(self, jurisdiction: str, year: int, ruleset: dict) -> None:
+        fpath = os.path.join(self._rulesets_dir, f"{jurisdiction}_{year}.json")
         with open(fpath, "w") as f:
             json.dump(ruleset, f, indent=2, ensure_ascii=False)
-
         self._registry._register(ruleset)
-        return True
 
     def publish_ruleset(self, jurisdiction: str, year: int) -> dict:
         """Return {cid, ruleset} for gossiping to peers.
@@ -250,3 +291,101 @@ class LedgerNode:
             raise KeyError(f"Ruleset not found: {jurisdiction}/{year}")
         cid = self._registry.cid_for(jurisdiction, int(year))
         return {"cid": cid, "ruleset": rs}
+
+    # ------------------------------------------------------------------
+    # Network: signed records over the transport
+    # ------------------------------------------------------------------
+
+    def _load_records(self) -> None:
+        """Serve the records this node published before a restart again."""
+        from ledgerfield.p2p.records import verify_record
+
+        for fname in sorted(os.listdir(self._records_dir)):
+            try:
+                with open(os.path.join(self._records_dir, fname), "rb") as f:
+                    data = f.read()
+                record = canonical.decode(data)
+            except (OSError, canonical.CanonicalError):
+                continue
+            cid = canonical.cid_of_bytes(data)
+            if fname != f"{cid}.cbor" or not verify_record(record, expected_cid=cid):
+                continue
+            self.transport.publish(topic_for(record["type"], record["subject"]), cid, record)
+            key = (record["type"], record["subject"])
+            if self.signer is not None and record["node_id"] == self.signer.node_id \
+                    and (key not in self._heads or record["created_at"] > self._heads[key]["created_at"]):
+                self._heads[key] = record
+
+    def _publish(self, record_type: str, subject: str, body: dict) -> str | None:
+        """Sign ``body`` as the next version of its series and publish it."""
+        if self.transport is None or self.signer is None:
+            return None
+        from ledgerfield.p2p.records import body_bytes, sign_record
+
+        head = self._heads.get((record_type, subject))
+        if head is not None and head["body"] == body_bytes(body):
+            return canonical.cid(head)
+        now = int(time.time() * 1000)
+        record = sign_record(
+            self.signer, record_type, subject, body,
+            prev=None if head is None else canonical.cid(head),
+            created_at=now if head is None else max(now, head["created_at"] + 1),
+        )
+        cid = RecordExchange(self.transport).publish(record)
+        with open(os.path.join(self._records_dir, f"{cid}.cbor"), "wb") as f:
+            f.write(canonical.encode(record))
+        self._heads[(record_type, subject)] = record
+        return cid
+
+    def update_ruleset(self, ruleset: dict) -> str | None:
+        """Store a new version of a ruleset and publish it; return the record CID.
+
+        Returns None when the node has no transport or no signer (stored only).
+        Raises ValueError if the ruleset has no ``(jurisdiction, year)`` key.
+        """
+        jurisdiction, year = ruleset_key(ruleset)
+        self._store_ruleset(jurisdiction, year, ruleset)
+        from ledgerfield.p2p.records import RULESET
+
+        return self._publish(RULESET, f"{jurisdiction}/{year}", ruleset)
+
+    def publish_package(self, package: Any) -> str | None:
+        """Publish a market ``DataPackage`` (or its dict) as a signed record; return its CID."""
+        from ledgerfield.p2p.records import PACKAGE, package_subject
+
+        body = package.to_dict() if hasattr(package, "to_dict") else dict(package)
+        return self._publish(PACKAGE, package_subject(body), body)
+
+    def sync_from_network(self, jurisdiction: str, year: int) -> bool:
+        """Fetch the pinned publisher's newest ruleset for one key, verify it and its chain, store it.
+
+        False if there is no transport or publisher, the network is unreachable,
+        or no record verifies. Never raises on network errors.
+        """
+        if self.transport is None or not self.publisher:
+            return False
+        from ledgerfield.p2p.records import RULESET, record_body
+        from ledgerfield.p2p.relay import RelayError
+
+        try:
+            record = RecordExchange(self.transport).latest(RULESET, f"{jurisdiction}/{int(year)}", self.publisher)
+        except (RelayError, OSError):
+            return False
+        if record is None:
+            return False
+        body = record_body(record)
+        return self.sync_ruleset(jurisdiction, year, {"cid": _compute_cid(body), "ruleset": body})
+
+    def sync_rulesets(self, keys: Optional[list[tuple[str, int]]] = None) -> dict[str, bool]:
+        """Startup sync: :meth:`sync_from_network` for ``keys``, by default every bundled and local ruleset."""
+        if keys is None:
+            bundled = RulesetRegistry(BUNDLED_RULESETS)
+            bundled.load_all()
+            keys = sorted({(r["jurisdiction"], r["year"])
+                           for reg in (bundled, self._registry) for r in reg.available_rulesets()})
+        return {f"{jur}/{year}": self.sync_from_network(jur, year) for jur, year in keys}
+
+    def pump(self) -> int:
+        """Answer queued requests for this node's records once (relay transport only)."""
+        pump = getattr(self.transport, "pump", None)
+        return pump() if pump is not None else 0

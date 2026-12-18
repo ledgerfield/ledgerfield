@@ -202,3 +202,10 @@ def test_signed_hostile_body_is_bad_body_not_an_exception(signer, body):
     record["body"] = body
     record["sig"] = signer.sign(canonical.encode({k: v for k, v in record.items() if k != "sig"}))
     assert verify_record(record).reason == "bad-body"
+
+
+def test_records_over_the_size_cap_are_refused(registry, signer):
+    from ledgerfield.p2p.records import MAX_RECORD_BYTES
+
+    big = dict(registry.get("NL", 2025), notes="x" * MAX_RECORD_BYTES)
+    assert verify_record(ruleset_record(signer, big, created_at=1)).reason == "too-large"

@@ -37,6 +37,7 @@ from typing import Any, Optional
 from . import canonical
 
 __all__ = [
+    "MAX_RECORD_BYTES",
     "NS",
     "RULESET",
     "PACKAGE",
@@ -59,6 +60,8 @@ RULESET = "ledgerfield-ruleset"
 PACKAGE = "ledgerfield-package"
 _TYPES = frozenset({RULESET, PACKAGE})
 _FIELDS = frozenset({"type", "ns", "node_id", "pubkey", "subject", "body", "prev", "created_at", "sig"})
+# Size cap on one encoded record; the largest bundled ruleset is about 6 KB.
+MAX_RECORD_BYTES = 1024 * 1024
 _KEY_HEX = re.compile(r"[0-9a-f]{64}")
 _SIG_HEX = re.compile(r"[0-9a-f]{128}")
 _B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -236,7 +239,7 @@ def _check_body(record: dict) -> RecordCheck:
 
 
 def verify_record(record: Any, expected_cid: Optional[str] = None) -> RecordCheck:
-    """Check one record: shape, identity, CID, signature, then body.
+    """Check one record: shape, identity, size, CID, signature, then body.
 
     Never raises on hostile input. ``expected_cid`` is the CID the record was
     fetched or announced under; a mismatch means the bytes were swapped.
@@ -263,10 +266,13 @@ def verify_record(record: Any, expected_cid: Optional[str] = None) -> RecordChec
             or not isinstance(record["sig"], str) or not _SIG_HEX.fullmatch(record["sig"]):
         return _fail("bad-shape")
     try:
-        record_cid = canonical.cid(record)
+        encoded = canonical.encode(record)
         signable = _signable(record)
     except canonical.CanonicalError:
         return _fail("non-canonical")
+    if len(encoded) > MAX_RECORD_BYTES:
+        return _fail("too-large")
+    record_cid = canonical.cid_of_bytes(encoded)
     if expected_cid is not None and record_cid != expected_cid:
         return _fail("cid-mismatch")
     if not _verify_ed25519(pubkey["key"], signable, record["sig"]):

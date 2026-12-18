@@ -30,6 +30,21 @@ version it replaces. Its CID is computed exactly as knitweb/pulse computes it
 pulse. `ledgerfield.p2p.exchange` publishes and fetches records over a
 pluggable transport and re-verifies everything it receives.
 
+`ledgerfield.p2p.relay` carries records over the Knitweb/pulse mailbox relay
+(`api/relay/send` and `fetch`), with failover over several relay URLs. Every
+frame is decoded strictly: re-encoding must give the received bytes back.
+`LedgerNode` publishes a signed record when a ruleset or market package is
+updated, serves it from its own mailbox (`pump()`), and `sync_rulesets()`
+fetches and verifies the newest rulesets of a pinned publisher. Configure it
+with environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `LEDGERFIELD_RELAYS` | Comma-separated relay URLs, e.g. `https://5mart.ml`; one is enough |
+| `LEDGERFIELD_MAILBOX` | This node's mailbox; set it on a node that serves records |
+| `LEDGERFIELD_PEER` | Mailbox of the node to fetch records from |
+| `LEDGERFIELD_PUBLISHER` | `did:key` whose rulesets are accepted |
+
 ## Layout
 ```
 src/ledgerfield/
