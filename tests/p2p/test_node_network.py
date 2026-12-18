@@ -14,7 +14,7 @@ from ledgerfield.p2p.node import LedgerNode, RulesetRegistry  # noqa: E402
 from ledgerfield.p2p.records import PACKAGE, RULESET, Ed25519Signer  # noqa: E402
 
 from .test_records import _package  # noqa: E402
-from .test_relay import StubRelays  # noqa: E402
+from .test_relay import Clock, StubRelays  # noqa: E402
 
 RULESETS = Path(__file__).resolve().parents[2] / "src" / "ledgerfield" / "rulesets"
 
@@ -94,6 +94,17 @@ def test_failover_with_two_relays_and_offline_sync_never_raises(tmp_path, stub, 
     stub.modes["http://r2"] = "down"
     con.rulesets._by_jy.clear()
     assert con.sync_from_network("NL", 2025) is False
+
+
+def test_startup_sync_with_an_offline_publisher_costs_one_timeout(tmp_path, stub, signer):
+    _, con = _nodes(tmp_path, signer, relays="http://r1,http://r2")
+    clock = Clock()
+    con.transport._clock = con.transport.pool._clock = clock
+    con.transport._sleep = lambda seconds: setattr(clock, "now", clock.now + seconds)  # nobody pumps
+    result = con.sync_rulesets([("NL", 2025), ("DE", 2025), ("FR", 2025)])
+    assert result == {"NL/2025": False, "DE/2025": False, "FR/2025": False}
+    sends = [call for call in stub.calls if call[1:] == ("send", "lf.pub")]
+    assert sorted(sends) == [("http://r1", "send", "lf.pub"), ("http://r2", "send", "lf.pub")]
 
 
 def test_package_update_is_published(tmp_path, stub, signer):

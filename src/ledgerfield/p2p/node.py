@@ -356,6 +356,16 @@ class LedgerNode:
         body = package.to_dict() if hasattr(package, "to_dict") else dict(package)
         return self._publish(PACKAGE, package_subject(body), body)
 
+    def _fetch_ruleset(self, jurisdiction: str, year: int) -> bool:
+        """:meth:`sync_from_network` without the error handling: network errors raise."""
+        from ledgerfield.p2p.records import RULESET, record_body
+
+        record = RecordExchange(self.transport).latest(RULESET, f"{jurisdiction}/{int(year)}", self.publisher)
+        if record is None:
+            return False
+        body = record_body(record)
+        return self.sync_ruleset(jurisdiction, year, {"cid": _compute_cid(body), "ruleset": body})
+
     def sync_from_network(self, jurisdiction: str, year: int) -> bool:
         """Fetch the pinned publisher's newest ruleset for one key, verify it and its chain, store it.
 
@@ -364,26 +374,36 @@ class LedgerNode:
         """
         if self.transport is None or not self.publisher:
             return False
-        from ledgerfield.p2p.records import RULESET, record_body
         from ledgerfield.p2p.relay import RelayError
 
         try:
-            record = RecordExchange(self.transport).latest(RULESET, f"{jurisdiction}/{int(year)}", self.publisher)
+            return self._fetch_ruleset(jurisdiction, year)
         except (RelayError, OSError):
             return False
-        if record is None:
-            return False
-        body = record_body(record)
-        return self.sync_ruleset(jurisdiction, year, {"cid": _compute_cid(body), "ruleset": body})
 
     def sync_rulesets(self, keys: Optional[list[tuple[str, int]]] = None) -> dict[str, bool]:
-        """Startup sync: :meth:`sync_from_network` for ``keys``, by default every bundled and local ruleset."""
+        """Startup sync: fetch ``keys``, by default every bundled and local ruleset.
+
+        Stops at the first network error, such as a peer that does not answer,
+        so an offline peer costs one timeout rather than one per key; the keys
+        not tried are False.
+        """
         if keys is None:
             bundled = RulesetRegistry(BUNDLED_RULESETS)
             bundled.load_all()
             keys = sorted({(r["jurisdiction"], r["year"])
                            for reg in (bundled, self._registry) for r in reg.available_rulesets()})
-        return {f"{jur}/{year}": self.sync_from_network(jur, year) for jur, year in keys}
+        result = {f"{jur}/{year}": False for jur, year in keys}
+        if self.transport is None or not self.publisher:
+            return result
+        from ledgerfield.p2p.relay import RelayError
+
+        for jur, year in keys:
+            try:
+                result[f"{jur}/{year}"] = self._fetch_ruleset(jur, year)
+            except (RelayError, OSError):
+                break
+        return result
 
     def pump(self) -> int:
         """Answer queued requests for this node's records once (relay transport only)."""
