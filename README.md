@@ -20,6 +20,16 @@ source metadata, local filing rules, entity-specific elections, regional taxes,
 deductions, reliefs, and current official forms are validated for the concrete
 filing context. The package is not legal, tax, accounting, or filing advice.
 
+## Knitweb records
+
+Rulesets and market packages can travel as signed, CID-addressed records
+(`ledgerfield.p2p.records`, install `ledgerfield[p2p]`). A record carries the
+canonical JSON body, an Ed25519 `did:key` signature and a `prev` link to the
+version it replaces. Its CID is computed exactly as knitweb/pulse computes it
+(dag-cbor CIDv1); `tests/p2p/canonical_vectors.json` pins byte-equality with
+pulse. `ledgerfield.p2p.exchange` publishes and fetches records over a
+pluggable transport and re-verifies everything it receives.
+
 ## Layout
 ```
 src/ledgerfield/

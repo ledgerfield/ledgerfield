@@ -13,7 +13,9 @@ authors = [{ name = "ledgerfield", email = "develuse@gmail.com" }]
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+# Signing and verifying knitweb records (ledgerfield.p2p.records). The core stays stdlib-only.
+p2p = ["cryptography>=48.0.1"]
+dev = ["pytest>=8", "cryptography>=48.0.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
