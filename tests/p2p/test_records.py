@@ -70,7 +70,7 @@ def test_every_bundled_ruleset_signs_and_verifies(signer):
         ruleset = json.loads(path.read_text(encoding="utf-8"))
         record = ruleset_record(signer, ruleset, created_at=1)
         assert verify_record(record), path.name
-        assert record["subject"].endswith("/2025")
+        assert record["subject"] == path.stem.replace("_", "/")
 
 
 def test_signing_is_deterministic(registry, signer):
