@@ -10,6 +10,9 @@ on:
 #
 # Radicle is intentionally NOT mirrored from CI: the node signing key must not
 # live in a CI secret (key exposure). Run scripts/mirror-remotes.sh on the node.
+permissions:
+  contents: read
+
 jobs:
   gitlab:
     runs-on: ubuntu-latest

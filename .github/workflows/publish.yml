@@ -20,7 +20,11 @@ jobs:
           python-version: "3.12"
 
       - name: Bump version in pyproject.toml
-        run: sed -i "s/^version = .*/version = \"${{ inputs.version }}\"/" pyproject.toml
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)*([A-Za-z0-9.+-]*)$ ]] || { echo "::error::invalid version"; exit 1; }
+          sed -i "s/^version = .*/version = \"$VERSION\"/" pyproject.toml
 
       - name: Build
         run: |
@@ -34,4 +38,4 @@ jobs:
           python scripts/check_wheel_rulesets.py dist/*.whl
 
       - name: Publish
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
